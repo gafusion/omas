@@ -1718,10 +1718,19 @@ def charge_exchange_data(ods, pulse, analysis_type='CERQUICK', _measurements=Tru
         impcon_TDIs[key.replace("_data", "_time")] = f"dim_of({new_path},0)/1000"
     # fetch
     data = mdsvalue('d3d', treename='IONS', pulse=pulse, TDI=TDIs).raw()
-    if sys.version_info >= (3, 9):
-        data = data | mdsvalue('d3d', treename=impcon_tree_name, pulse=pulse, TDI=impcon_TDIs).raw()
-    else:
-        data = {**data, **mdsvalue('d3d', treename=impcon_tree_name, pulse=pulse, TDI=impcon_TDIs).raw()}
+    if impcon_TDIs:
+        # the impurity density analysis is optional: a pulse without it still has Ti and rotation
+        try:
+            data = {**data, **mdsvalue('d3d', treename=impcon_tree_name, pulse=pulse, TDI=impcon_TDIs).raw()}
+        except Exception as _excp:
+            printe(f'charge_exchange_data: no impurity density data from {impcon_tree_name} for pulse {pulse}: {str(_excp).splitlines()[0]}')
+
+    def available(*quantities):
+        # True only if every requested node was fetched (a failed TDI comes back as an Exception, an unresolved one is absent)
+        return not any(isinstance(data.get(f'{sub}_{channel}_{q}', Exception('missing')), Exception) for q in quantities)
+
+    def photon_statistics_error(quantity):
+        return data[f'{sub}_{channel}_{quantity}_ERR_PS__data'] if available(f'{quantity}_ERR_PS__data') else 0.0
     
     add_n_i_charge_exchange()
 
@@ -1747,23 +1756,23 @@ def charge_exchange_data(ods, pulse, analysis_type='CERQUICK', _measurements=Tru
                 chpos['time'] = postime
                 chpos['data'] = posdat * -np.pi / 180.0 if pos == 'VIEW_PHI' and not isinstance(posdat, Exception) else posdat
             if _measurements:
-                if not isinstance(data[f'{sub}_{channel}_TEMP__data'], Exception):
+                # the photon-statistics part of the uncertainty (*_ERR_PS) does not exist for older pulses
+                if available('TEMP__data', 'TEMP__time', 'TEMP_ERR__data'):
                     ch['ion.0.t_i.time'] = data[f'{sub}_{channel}_TEMP__time']
-                    ch['ion.0.t_i.data'] = unumpy.uarray(data[f'{sub}_{channel}_TEMP__data'], 
-                                                         data[f'{sub}_{channel}_TEMP_ERR_PS__data']
-                                                         + data[f'{sub}_{channel}_TEMP_ERR__data'])
-                if not isinstance(data[f'{sub}_{channel}_ROT__data'], Exception):
+                    ch['ion.0.t_i.data'] = unumpy.uarray(data[f'{sub}_{channel}_TEMP__data'],
+                                                         data[f'{sub}_{channel}_TEMP_ERR__data'] + photon_statistics_error('TEMP'))
+                if available('ROT__data', 'ROT__time', 'ROT_ERR__data'):
                     ch['ion.0.velocity_tor.time'] = data[f'{sub}_{channel}_ROT__time']
-                    ch['ion.0.velocity_tor.data'] = unumpy.uarray(data[f'{sub}_{channel}_ROT__data'] * 1000.0, 
-                                                                  data[f'{sub}_{channel}_ROT_ERR_PS__data'] * 1000.0
-                                                                  + data[f'{sub}_{channel}_ROT_ERR__data'] * 1000.0) # from Km/s to m/s
-                if not isinstance(data[f'{sub}_{channel}_FZ__data'], Exception):
+                    ch['ion.0.velocity_tor.data'] = unumpy.uarray(data[f'{sub}_{channel}_ROT__data'] * 1000.0,
+                                                                  (data[f'{sub}_{channel}_ROT_ERR__data']
+                                                                   + photon_statistics_error('ROT')) * 1000.0) # from Km/s to m/s
+                if available('FZ__data', 'FZ__time'):
                     ch['ion.0.n_i_over_n_e.time'] = data[f'{sub}_{channel}_FZ__time']
                     ch['ion.0.n_i_over_n_e.data'] = data[f'{sub}_{channel}_FZ__data'] * 0.01
-                if not isinstance(data[f'{sub}_{channel}_NZ__data'], Exception):
+                if available('NZ__data', 'FZ__time'):
                     ch['ion.0.n_i.time'] = data[f'{sub}_{channel}_FZ__time']
                     ch['ion.0.n_i.data'] = data[f'{sub}_{channel}_NZ__data']
-                if not isinstance(data[f'{sub}_{channel}_ZEFF__data'], Exception):
+                if available('ZEFF__data', 'ZEFF__time'):
                     ch['zeff.time'] = data[f'{sub}_{channel}_ZEFF__time']
                     ch['zeff.data'] = data[f'{sub}_{channel}_ZEFF__data']
 
