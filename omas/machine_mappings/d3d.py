@@ -1878,8 +1878,10 @@ def magnetics_floops_data(ods, pulse, store_differential=False, nref=0):
     # This is how DIII-D data has been stored since at least 1988, but IMAS does not support this type of flux loops
     ods[f'magnetics.flux_loop.{nref}.type.index'] = 1
     if not store_differential:
+        # The uncertainty of the reference loop is not propagated into the other loops: adding the reference loop
+        # is a normalization common to all loops, so its error is one offset shared by them, which a fit absorbs.
+        # Each loop keeps the uncertainty of its own measurement.
         ref_data = ods[f'magnetics.flux_loop.{nref}.flux.data']
-        ref_uncertainty = ods[f'magnetics.flux_loop.{nref}.flux.data_error_upper']
         len_ref = len(ref_data)
         for k in ods1['magnetics.flux_loop']:
             if k == nref or len(ods[f'magnetics.flux_loop.{k}.flux.data']) < 2:
@@ -1887,14 +1889,9 @@ def magnetics_floops_data(ods, pulse, store_differential=False, nref=0):
             elif len(ods[f'magnetics.flux_loop.{k}.flux.data']) == len_ref:
                 ods[f'magnetics.flux_loop.{k}.type.index'] = 1
                 ods[f'magnetics.flux_loop.{k}.flux.data'] += ref_data
-                uncertainty = ods[f'magnetics.flux_loop.{k}.flux.data_error_upper']
-                ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'] = np.sqrt(uncertainty**2 + ref_uncertainty**2)
             else:
                 ods[f'magnetics.flux_loop.{k}.type.index'] = 1
                 ref_interp = interp1d(ods[f'magnetics.flux_loop.{nref}.flux.time'], ref_data, bounds_error=False, fill_value=(0, 0))(ods[f'magnetics.flux_loop.{k}.flux.time']) # would be faster outside of loop if this is common (not expected)
-                ref_un_interp = interp1d(ods[f'magnetics.flux_loop.{nref}.flux.time'], ref_uncertainty, bounds_error=False, fill_value=(0, 0))(ods[f'magnetics.flux_loop.{k}.flux.time']) # would be faster outside of loop if this is common (not expected)
-                uncertainty = ods[f'magnetics.flux_loop.{k}.flux.data_error_upper']
-                ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'] = np.sqrt(uncertainty**2 + ref_un_interp**2)
 
 
 @machine_mapping_function(__regression_arguments__, pulse=147131)
