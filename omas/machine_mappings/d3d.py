@@ -454,6 +454,22 @@ def pf_active_hardware(ods, pulse):
             # `shaping` function
             ods['pf_active.coil'][k]["function.0.index"] = 1
 
+
+def efit_digitizer_counts(pulse):
+    """
+    Number of digitizer counts in EFIT's uncertainty floor of the magnetics and coil currents (EFIT's vbit)
+
+    EFIT sets vbit = 80 for shots after 152000 and keeps its default 10 before (setup_data_fetch.F90).
+    The magnetics digitizers moved from 12-bit to 16-bit words between shots 150000 and 151500, which made
+    one count about 8x smaller in physical units, so 80 counts after the upgrade are the floor of 10 before it.
+
+    :param pulse: shot number
+
+    :return: number of digitizer counts, to multiply with the physical unit of one count, header[3] * header[4]
+    """
+    return 80 if pulse > 152000 else 10
+
+
 @machine_mapping_function(__regression_arguments__, pulse=133221)
 def pf_active_coil_current_data(ods, pulse):
     # get pf_active hardware description --without-- placing the data in this ods
@@ -490,7 +506,7 @@ def pf_active_coil_current_data(ods, pulse):
         for k in ods1['pf_active.coil']:
             identifier = ods1[f'pf_active.coil.{k}.identifier'].upper()
             nt = len(ods[f'pf_active.coil.{k}.current.data'])
-            ods[f'pf_active.coil.{k}.current.data_error_upper'] = abs(data[identifier][3] * data[identifier][4]) * np.ones(nt) * 10.0
+            ods[f'pf_active.coil.{k}.current.data_error_upper'] = abs(data[identifier][3] * data[identifier][4]) * np.ones(nt) * efit_digitizer_counts(pulse)
 
         # IMAS stores the current per turn, and the DIII-D F-coil PTDATA signals already are the per-turn
         # (power-supply) current: the amp-turns are PTDATA * turns_with_sign, so no division is applied here.
@@ -1863,14 +1879,14 @@ def magnetics_floops_data(ods, pulse, store_differential=False, nref=0):
             ods[f'magnetics.flux_loop.{k}.flux.validity'] = -2
             ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'] = np.inf * np.ones(nt)
         else:
-            # Convert digitizer counts (bit uncertainty) to flux
+            # Convert digitizer counts (bit uncertainty) to flux; the header is per radian, flux.data in Wb
             identifier = ods1[f'magnetics.flux_loop.{k}.identifier'].upper()
-            digi_error = 10 * abs(data[identifier][3] * data[identifier][4]) * np.ones(nt)
+            digi_error = 2 * np.pi * efit_digitizer_counts(pulse) * abs(data[identifier][3] * data[identifier][4]) * np.ones(nt)
             # Relative uncertainty from EFIT (probably an overestimate for error in compensations)
             rel_error = 0.03 * abs(ods[f'magnetics.flux_loop.{k}.flux.data'])
             # Approximate error in the flux loop positions estimated with DIII-D parameters (often largest error term)
-            # Needs to use ods1 here since the position is not in ods
-            position_error = 1.e-9 * ods1[f'magnetics.flux_loop.{k}.position.0.r'] * abs(Ip)
+            # Needs to use ods1 here since the position is not in ods. EFIT's term is per radian, flux.data in Wb.
+            position_error = 2 * np.pi * 1.e-9 * ods1[f'magnetics.flux_loop.{k}.position.0.r'] * abs(Ip)
             # Use whichever error source is largest (this is how it is treated in EFIT)
             ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'] = np.fmax.reduce([digi_error, rel_error, position_error])
 
@@ -1878,8 +1894,10 @@ def magnetics_floops_data(ods, pulse, store_differential=False, nref=0):
     # This is how DIII-D data has been stored since at least 1988, but IMAS does not support this type of flux loops
     ods[f'magnetics.flux_loop.{nref}.type.index'] = 1
     if not store_differential:
+        # The uncertainty of the reference loop is not propagated into the other loops: adding the reference loop
+        # is a normalization common to all loops, so its error is one offset shared by them, which a fit absorbs.
+        # Each loop keeps the uncertainty of its own measurement.
         ref_data = ods[f'magnetics.flux_loop.{nref}.flux.data']
-        ref_uncertainty = ods[f'magnetics.flux_loop.{nref}.flux.data_error_upper']
         len_ref = len(ref_data)
         for k in ods1['magnetics.flux_loop']:
             if k == nref or len(ods[f'magnetics.flux_loop.{k}.flux.data']) < 2:
@@ -1887,14 +1905,9 @@ def magnetics_floops_data(ods, pulse, store_differential=False, nref=0):
             elif len(ods[f'magnetics.flux_loop.{k}.flux.data']) == len_ref:
                 ods[f'magnetics.flux_loop.{k}.type.index'] = 1
                 ods[f'magnetics.flux_loop.{k}.flux.data'] += ref_data
-                uncertainty = ods[f'magnetics.flux_loop.{k}.flux.data_error_upper']
-                ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'] = np.sqrt(uncertainty**2 + ref_uncertainty**2)
             else:
                 ods[f'magnetics.flux_loop.{k}.type.index'] = 1
                 ref_interp = interp1d(ods[f'magnetics.flux_loop.{nref}.flux.time'], ref_data, bounds_error=False, fill_value=(0, 0))(ods[f'magnetics.flux_loop.{k}.flux.time']) # would be faster outside of loop if this is common (not expected)
-                ref_un_interp = interp1d(ods[f'magnetics.flux_loop.{nref}.flux.time'], ref_uncertainty, bounds_error=False, fill_value=(0, 0))(ods[f'magnetics.flux_loop.{k}.flux.time']) # would be faster outside of loop if this is common (not expected)
-                uncertainty = ods[f'magnetics.flux_loop.{k}.flux.data_error_upper']
-                ods[f'magnetics.flux_loop.{k}.flux.data_error_upper'] = np.sqrt(uncertainty**2 + ref_un_interp**2)
 
 
 @machine_mapping_function(__regression_arguments__, pulse=147131)
@@ -2015,7 +2028,7 @@ def magnetics_probes_data(ods, pulse):
         else:
             # Convert digitizer counts (bit uncertainty) to field
             identifier = ods1[f'magnetics.b_field_pol_probe.{k}.identifier'].upper()
-            digi_error = abs(data[identifier][3] * data[identifier][4]) * np.ones(nt) * 10.0
+            digi_error = abs(data[identifier][3] * data[identifier][4]) * np.ones(nt) * efit_digitizer_counts(pulse)
             # Relative uncertainty from EFIT (probably an overestimate for error in compensations)
             rel_error = 0.03 * abs(ods[f'magnetics.b_field_pol_probe.{k}.field.data'])
             # Use whichever error source is largest (this is how it is treated in EFIT)
@@ -2045,7 +2058,10 @@ def ip_bt_dflux_data(ods, pulse):
         for key in TDIs.keys():
             if 'data_error_upper' in key:
                 nt = len(ods[key[:-12]])
-                ods[key] = abs(data[key][3] * data[key][4]) * np.ones(nt) * 10.0
+                # EFIT's digitizer floor for IP. EFIT does not use IPSPR15V (processed real data, no digitizer count)
+                # and does not weight Bt and the diamagnetic flux by vbit: they keep 10 counts
+                n_counts = efit_digitizer_counts(pulse) if key.startswith('magnetics.ip.0.') else 10
+                ods[key] = abs(data[key][3] * data[key][4]) * np.ones(nt) * n_counts
             else:
                 ods[key] = data[key]
 
